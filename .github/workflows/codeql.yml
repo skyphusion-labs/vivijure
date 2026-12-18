@@ -1,0 +1,101 @@
+name: CodeQL
+
+# GENERATED from fleet-chezmoi `system/ci/codeql-standard.yml` (fc#1072, fc#2921). Edit the
+# template there, not this copy, unless this repo needs a bespoke build (see below).
+#
+# WHY THIS FILE EXISTS (advanced setup) instead of code-scanning DEFAULT SETUP:
+#   1. Default setup never analyzes the merge-group commit, and GitHub's code_scanning
+#      rule does not apply to merge queue groups. A repo with a merge queue and default
+#      setup merges the combination of two PRs with no CodeQL result on that
+#      combination. This workflow answers `merge_group`, and the `codeql-gate` job below
+#      turns that analysis into a required check (fc#2921, TM-MQ1219 delta D1).
+#   2. Default setup is dashboard state. Its language list is invisible to review, does
+#      not diff, does not roll back, and cannot be reproduced from the repo. When a repo
+#      loses its last file in a configured language the matrix leg goes vacuous and fails
+#      on every push, fixable only by an out-of-band settings mutation (crew-secrets, cs#192).
+#
+# CHECK-NAME DISTINCTNESS (fc#1918): the job display name must NOT be `Analyze`
+# or `Analyze (<language>)`. Those strings are also emitted by the dynamic
+# workflow at `dynamic/github-code-scanning/codeql` (default setup AND Code
+# Quality). Two producers, one name: a red leg is unreadable behind its green
+# twin. The half that does the work is a DISTINCT LITERAL PREFIX:
+#   name: CodeQL scan (${{ matrix.language }})
+#
+# Leave the job id (`analyze`) and `category:` alone. Those, not the display
+# name, key analysis_key and alert continuity.
+#
+# PERMISSIONS (TM 2.1): top-level is empty; each job grants only what it needs. The gate
+# job reads alerts and nothing else. Every action is pinned at a full commit sha, so the
+# analysis engine is frozen until the pin moves; the weekly cron and the Dependabot
+# `github-actions` entry exist to move it on purpose (TM 6.5).
+#
+# THE GATE CALLER BLOCK IS FIXED TEXT. Do not add inputs, a token, a deployment
+# environment or an OIDC grant to it: the PR-time check that clears a rendered copy of
+# this file (TM 2.4) is byte equality with the rollout script's `--render-only` output.
+#
+# Public repo -> GitHub-hosted `ubuntu-latest` (fork-safe), never the fleet pool.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+  schedule:
+    - cron: "56 2 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: codeql-vivijure-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    # Renders as `CodeQL scan (<language>)`. See CHECK-NAME DISTINCTNESS above.
+    name: CodeQL scan (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Rendered from the measured default-setup languages. These two lines are the sentinel
+          # the rollout script replaces with the real matrix; they keep this template valid YAML.
+          - language: actions
+            build-mode: none
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # `languages`, PLURAL. `language` is silently IGNORED (logged only as an
+      # "Unexpected input" warning) and the action falls back to auto-detection,
+      # which quietly defeats the whole point of declaring the matrix.
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  codeql-gate:
+    needs: analyze
+    if: always()
+    permissions:
+      security-events: read
+    uses: skyphusion-labs/.github/.github/workflows/codeql-merge-gate-reusable.yml@eb3dec69640a14105bbf450899752e3f55597b78
+    with:
+      languages: actions
+      needs-result: ${{ needs.analyze.result }}
